@@ -1,8 +1,9 @@
 #include "Bitboard.h"
 #include "Heuristic.h"
 #include "Zobrist.h"
+#include <bitset>
 #include <cassert>
-#include <set>
+
 
 Bitboard::Bitboard() { reset(); }
 
@@ -108,7 +109,7 @@ std::vector<std::pair<int, int>> Bitboard::getValidMoves() const {
     return moves;
   }
 
-  std::set<std::pair<int, int>> moveSet;
+  std::bitset<BOARD_AREA> moveSet;
   const int radius = getNeighborRadius();
 
   for (int i = 0; i < BOARD_AREA; ++i) {
@@ -128,15 +129,15 @@ std::vector<std::pair<int, int>> Bitboard::getValidMoves() const {
 
         int nx = x + dx;
         int ny = y + dy;
+        int nIdx = getIndex(nx, ny);
 
-        // 如果这个邻居在棋盘内且是空的
-        if (isValid(nx, ny) && isEmpty(nx, ny)) {
-          moveSet.insert({nx, ny});
+        if (isValid(nx, ny) && isEmpty(nx, ny) && !moveSet[nIdx]) {
+          moves.emplace_back(nx, ny);
+          moveSet.set(nIdx);
         }
       }
     }
   }
-  moves.assign(moveSet.begin(), moveSet.end());
   return moves;
 }
 
