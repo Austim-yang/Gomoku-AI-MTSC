@@ -6,14 +6,54 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
+#include <unordered_map>
 #include <vector>
 
 class MCTS_AI;
 
+struct TTEntry {
+  std::atomic<int> visits{0};
+  std::atomic<double> score{0.0};
+};
+
+class ConcurrentTT {
+public:
+  ConcurrentTT(size_t numShards = 1024) : shards(numShards) {}
+
+  TTEntry *find(uint64_t hash) {
+    Shard &shard = getShard(hash);
+    std::shared_lock<std::shared_mutex> lock(shard.mtx); // 读锁
+    auto it = shard.map.find(hash);
+    if (it != shard.map.end()) {
+      return &(it->second);
+    }
+    return nullptr;
+  }
+
+  void update(uint64_t hash, int final_visits, double final_score) {
+    Shard &shard = getShard(hash);
+    std::unique_lock<std::shared_mutex> lock(shard.mtx); // 写锁
+
+    shard.map[hash].visits.store(final_visits, std::memory_order_relaxed);
+    shard.map[hash].score.store(final_score, std::memory_order_relaxed);
+  }
+
+private:
+  struct Shard {
+    std::unordered_map<uint64_t, TTEntry> map;
+    mutable std::shared_mutex mtx; // 允许并发读
+  };
+
+  std::vector<Shard> shards;
+
+  Shard &getShard(uint64_t hash) { return shards[hash % shards.size()]; }
+};
+
 class MCTSNode {
 public:
-  MCTSNode(const Bitboard &board, Player player, MCTSNode *parent = nullptr,
-           std::pair<int, int> move = {-1, -1});
+  MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
+           MCTSNode *parent = nullptr, std::pair<int, int> move = {-1, -1});
 
   bool isFullyExpanded() const { return untriedMoves.none(); }
   bool isTerminal() const;
@@ -23,8 +63,8 @@ public:
   MCTSNode *selectChild_NoLock() const;
 
   // 扩展一个新的子节点
-  MCTSNode *expand();
-  void expandAllChildren();
+  MCTSNode *expand(ConcurrentTT &tt);
+  void expandAllChildren(ConcurrentTT &tt);
   // 模拟 (Rollout) - 快速下棋直到游戏结束
   double simulate();
 
@@ -64,4 +104,6 @@ private:
   int numThreads;
   std::chrono::milliseconds timeLimit;
   double uctK; // UCT 的探索常数
+
+  std::unique_ptr<ConcurrentTT> tt;
 };

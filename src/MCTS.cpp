@@ -10,8 +10,8 @@ constexpr double VIRTUAL_LOSS_WINS = 3.0;
 // --- MCTSNode 实现 ---
 
 // 构造函数
-MCTSNode::MCTSNode(const Bitboard &board, Player player, MCTSNode *p,
-                   std::pair<int, int> m)
+MCTSNode::MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
+                   MCTSNode *p, std::pair<int, int> m)
     : boardState(board), playerToMove(player), parent(p), move(m), visits(0),
       score(0.0) {
 
@@ -28,6 +28,13 @@ MCTSNode::MCTSNode(const Bitboard &board, Player player, MCTSNode *p,
     terminal = boardState.isDraw();
     if (!terminal) {
       untriedMoves = boardState.getValidMovesBitset();
+      TTEntry *entry = tt.find(boardState.getHash());
+      if (entry) {
+        visits.store(entry->visits.load(std::memory_order_relaxed),
+                     std::memory_order_relaxed);
+        score.store(entry->score.load(std::memory_order_relaxed),
+                    std::memory_order_relaxed);
+      }
     }
   }
 }
@@ -109,7 +116,7 @@ MCTSNode *MCTSNode::selectChild_NoLock() const {
 }
 
 // 2. 扩展 (Expansion)
-MCTSNode *MCTSNode::expand() {
+MCTSNode *MCTSNode::expand(ConcurrentTT &tt) {
   std::pair<int, int> nextMove;
   int moveIndex = -1;
   {
@@ -140,7 +147,7 @@ MCTSNode *MCTSNode::expand() {
                           : Player::PLAYER_BLACK;
 
   auto newNode =
-      std::make_unique<MCTSNode>(nextBoard, nextPlayer, this, nextMove);
+      std::make_unique<MCTSNode>(nextBoard, nextPlayer, tt, this, nextMove);
   MCTSNode *newNodePtr = newNode.get();
 
   {
@@ -151,7 +158,7 @@ MCTSNode *MCTSNode::expand() {
   return children.back().get();
 }
 
-void MCTSNode::expandAllChildren() {
+void MCTSNode::expandAllChildren(ConcurrentTT &tt) {
   std::lock_guard<std::mutex> lock(mtx);
 
   if (isFullyExpanded()) {
@@ -171,7 +178,7 @@ void MCTSNode::expandAllChildren() {
                               : Player::PLAYER_BLACK;
 
       auto newNode =
-          std::make_unique<MCTSNode>(nextBoard, nextPlayer, this, nextMove);
+          std::make_unique<MCTSNode>(nextBoard, nextPlayer, tt, this, nextMove);
 
       children.push_back(std::move(newNode));
     }
@@ -235,6 +242,7 @@ MCTS_AI::MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit)
     : numThreads(numThreads), timeLimit(timeLimit), uctK(1.414) {
   if (this->numThreads <= 0)
     this->numThreads = 1;
+  tt = std::make_unique<ConcurrentTT>(65536);
 }
 
 // 启动多线程搜索
@@ -244,10 +252,10 @@ std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
   auto startTime = std::chrono::high_resolution_clock::now();
 
   // 创建根节点
-  auto root = std::make_unique<MCTSNode>(currentBoard, aiPlayer, nullptr,
+  auto root = std::make_unique<MCTSNode>(currentBoard, aiPlayer, *tt, nullptr,
                                          std::make_pair(-1, -1));
 
-  root->expandAllChildren();
+  root->expandAllChildren(*tt);
   std::vector<std::thread> threads;
   std::atomic<bool> stop(false);
 
@@ -314,7 +322,7 @@ void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
       }
 
       if (!node->isFullyExpanded()) {
-        node = node->expand();
+        node = node->expand(*tt);
         node->applyVirtualLoss();
         path.push_back(node);
         break;
@@ -335,8 +343,19 @@ void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
     double result = node->simulate();
 
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
-      (*it)->revertVirtualLoss(result);
-      result = 1.0 - result; // 切换玩家视角
+      MCTSNode *node_in_path = *it;
+
+      node_in_path->revertVirtualLoss(result);
+
+      int final_visits = node_in_path->visits.load(std::memory_order_relaxed);
+      double final_score = node_in_path->score.load(std::memory_order_relaxed);
+
+      if (final_visits > 0) {
+        uint64_t hash = node_in_path->boardState.getHash();
+        this->tt->update(hash, final_visits, final_score);
+      }
+
+      result = 1.0 - result;
     }
   }
 }
