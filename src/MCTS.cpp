@@ -2,7 +2,6 @@
 #include "Heuristic.h"
 #include <cmath>
 #include <iostream>
-#include <random>
 #include <thread>
 
 constexpr int VIRTUAL_LOSS_VISITS = 3;
@@ -243,6 +242,12 @@ MCTS_AI::MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit)
   if (this->numThreads <= 0)
     this->numThreads = 1;
   tt = std::make_unique<ConcurrentTT>(65536);
+}
+
+void MCTS_AI::clearTT() {
+  if (tt) {
+    tt->clear();
+  }
 }
 
 // 启动多线程搜索

@@ -39,6 +39,14 @@ public:
     shard.map[hash].score.store(final_score, std::memory_order_relaxed);
   }
 
+  void clear() {
+    for (auto &shard : shards) {
+      // 获取写锁
+      std::unique_lock<std::shared_mutex> lock(shard.mtx);
+      shard.map.clear();
+    }
+  }
+
 private:
   struct Shard {
     std::unordered_map<uint64_t, TTEntry> map;
@@ -97,6 +105,8 @@ public:
   // AI 入口: 寻找最佳落子
   std::pair<int, int> findBestMove(const Bitboard &currentBoard,
                                    Player aiPlayer);
+
+  void clearTT();
 
 private:
   void searchThread(MCTSNode *root, Player aiPlayer, std::atomic<bool> &stop);

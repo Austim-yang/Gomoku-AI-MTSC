@@ -9,6 +9,15 @@ GameManager::GameManager() {
 }
 
 void GameManager::newGame() {
+  if (aiMoveFuture.valid()) {
+    try {
+      aiMoveFuture.get();
+    } catch (const std::exception &e) {
+    }
+  }
+  if (ai) {
+    ai->clearTT();
+  }
   board.reset();
   winner = Player::EMPTY;
   lastMove = {-1, -1};
@@ -78,33 +87,26 @@ void GameManager::switchPlayer() {
 
 // 异步启动 AI
 void GameManager::requestAIMove(Player playerToMove) {
-  if (aiMoveFuture.valid()) {
-    try {
-      aiMoveFuture.get();
-    } catch (const std::exception &e) {
-      std::cerr << "aiMoveFuture.get() error during cleanup: " << e.what()
-                << std::endl;
-    }
-  }
-  // 更新 AI 的设置 (如果 ImGui 修改了)
-  ai = std::make_unique<MCTS_AI>(
-      settings.aiThreadCount,
-      std::chrono::milliseconds(settings.aiTimeLimitMs));
-
-  // 使用 std::async 启动异步任务
   aiMoveFuture = std::async(std::launch::async, [this, playerToMove]() {
-    return ai->findBestMove(board, playerToMove); //
+    return ai->findBestMove(board, playerToMove);
   });
 }
 
 // 游戏主循环调用
 void GameManager::update() {
   if (gameState == GameState::AI_THINKING) {
-    // 检查 AI 是否计算完毕
-    // wait_for(0) 会立即返回，不会阻塞
-    if (aiMoveFuture.wait_for(std::chrono::seconds(0)) ==
-        std::future_status::ready) {
-      std::pair<int, int> move = aiMoveFuture.get();
+    if (aiMoveFuture.valid() && // 确保 future 有效
+        aiMoveFuture.wait_for(std::chrono::seconds(0)) ==
+            std::future_status::ready) {
+      std::pair<int, int> move;
+      try {
+        move = aiMoveFuture.get();
+      } catch (const std::future_error &e) {
+        std::cerr << "aiMoveFuture.get() in update() failed (likely benign): "
+                  << e.what() << std::endl;
+        return;
+      }
+
       if (move.first != -1) {
         board.makeMove(move.first, move.second, currentPlayer);
         lastMove = move;
@@ -118,7 +120,6 @@ void GameManager::update() {
           switchPlayer();
         }
       } else {
-        // AI 投降或出错
         std::cerr << "AI returned invalid move." << std::endl;
         switchPlayer();
       }
