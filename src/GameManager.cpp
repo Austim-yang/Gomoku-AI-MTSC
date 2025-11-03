@@ -78,6 +78,14 @@ void GameManager::switchPlayer() {
 
 // 异步启动 AI
 void GameManager::requestAIMove(Player playerToMove) {
+  if (aiMoveFuture.valid()) {
+    try {
+      aiMoveFuture.get();
+    } catch (const std::exception &e) {
+      std::cerr << "aiMoveFuture.get() error during cleanup: " << e.what()
+                << std::endl;
+    }
+  }
   // 更新 AI 的设置 (如果 ImGui 修改了)
   ai = std::make_unique<MCTS_AI>(
       settings.aiThreadCount,
