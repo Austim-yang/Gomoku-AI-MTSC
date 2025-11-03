@@ -77,6 +77,40 @@ MCTSNode *MCTSNode::selectChild() {
   return bestChild;
 }
 
+MCTSNode *MCTSNode::selectChild_NoLock() const {
+  MCTSNode *bestChild = nullptr;
+  double bestScore = -1e9;
+
+  for (auto &child : children) { // <--- 无锁迭代
+
+    double uCVT = 0.0;
+    double explorationTerm = 0.0;
+
+    int childVisits = child->visits.load(std::memory_order_relaxed); //
+
+    if (childVisits == 0) {
+      return child.get();
+    } else {
+      double childScore = child->score.load(std::memory_order_relaxed); //
+      uCVT = (childScore / childVisits);
+
+      explorationTerm =
+          1.414 * std::sqrt(std::log(static_cast<double>(
+                                this->visits.load(std::memory_order_relaxed))) /
+                            childVisits);
+    }
+
+    // (UCT 逻辑: 1.0 - 对手胜率)
+    double uctScore = (1.0 - uCVT) + explorationTerm;
+
+    if (uctScore > bestScore) {
+      bestScore = uctScore;
+      bestChild = child.get();
+    }
+  }
+  return bestChild;
+}
+
 // 2. 扩展 (Expansion)
 MCTSNode *MCTSNode::expand() {
   std::pair<int, int> nextMove;
@@ -106,6 +140,28 @@ MCTSNode *MCTSNode::expand() {
   }
 
   return children.back().get();
+}
+
+void MCTSNode::expandAllChildren() {
+  std::lock_guard<std::mutex> lock(mtx);
+
+  while (!isFullyExpanded()) {
+
+    std::pair<int, int> nextMove = untriedMoves.back();
+    untriedMoves.pop_back();
+
+    Bitboard nextBoard = boardState.clone();
+    nextBoard.makeMove(nextMove.first, nextMove.second, playerToMove);
+
+    Player nextPlayer = (playerToMove == Player::PLAYER_BLACK)
+                            ? Player::PLAYER_WHITE
+                            : Player::PLAYER_BLACK;
+
+    auto newNode =
+        std::make_unique<MCTSNode>(nextBoard, nextPlayer, this, nextMove);
+
+    children.push_back(std::move(newNode));
+  }
 }
 
 // 3. 模拟 (Simulation / Rollout)
@@ -179,6 +235,7 @@ std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
   auto root = std::make_unique<MCTSNode>(currentBoard, aiPlayer, nullptr,
                                          std::make_pair(-1, -1));
 
+  root->expandAllChildren();
   std::vector<std::thread> threads;
   std::atomic<bool> stop(false);
 
@@ -212,8 +269,6 @@ std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
   MCTSNode *bestChild = nullptr;
   int maxVisits = -1;
 
-  std::lock_guard<std::mutex> lock(root->mtx);
-
   for (auto &child : root->children) {
     int childVisits = child->visits.load(std::memory_order_relaxed);
     if (child->visits > maxVisits) {
@@ -235,7 +290,10 @@ void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
                            std::atomic<bool> &stop) {
   while (!stop) {
     // 1. 选择
-    MCTSNode *node = root;
+    MCTSNode *node = root->selectChild_NoLock();
+    if (node == nullptr) {
+      continue;
+    }
     MCTSNode *lastValidNode = root;
     while (!node->isTerminal()) {
       lastValidNode = node;

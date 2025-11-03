@@ -19,10 +19,11 @@ public:
 
   // UCT (Upper Confidence Bound for Trees) 算法选择最佳子节点
   MCTSNode *selectChild();
+  MCTSNode *selectChild_NoLock() const;
 
   // 扩展一个新的子节点
   MCTSNode *expand();
-
+  void expandAllChildren();
   // 模拟 (Rollout) - 快速下棋直到游戏结束
   double simulate();
 
