@@ -1,5 +1,7 @@
 #include "Zobrist.h"
+#include "Constants.h"
 #include <random>
+
 
 namespace Zobrist {
 

@@ -43,8 +43,8 @@ private:
 
   std::vector<std::pair<int, int>> untriedMoves;
 
-  int visits;
-  double score;
+  std::atomic<int> visits;
+  std::atomic<double> score;
 
   bool terminal;
 };

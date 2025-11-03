@@ -39,7 +39,6 @@ bool MCTSNode::isTerminal() const { return terminal; }
 
 // 1. 选择 (Selection)
 MCTSNode *MCTSNode::selectChild() {
-  std::lock_guard<std::mutex> lock(mtx); // 保护 children 向量
 
   MCTSNode *bestChild = nullptr;
   double bestScore = -1e9; // 负无穷
@@ -47,10 +46,11 @@ MCTSNode *MCTSNode::selectChild() {
   // UCT 算法
   // score / visits + C * sqrt(log(parent_visits) / visits)
   for (auto &child : children) {
-    std::lock_guard<std::mutex> childLock(child->mtx);
 
     double uCVT = 0.0; // 子节点的平均得分 (Win Rate)
     double explorationTerm = 0.0;
+
+    int childVisits = child->visits.load(std::memory_order_relaxed);
 
     if (child->visits == 0) {
       // 优先选择未访问过的节点
@@ -130,23 +130,18 @@ double MCTSNode::simulate() {
 void MCTSNode::backpropagate(double result) {
   MCTSNode *node = this;
   while (node != nullptr) {
-    // 必须锁住节点来更新 visits 和 score
-    std::lock_guard<std::mutex> lock(node->mtx);
-    node->visits++;
+    node->visits.fetch_add(1, std::memory_order_relaxed);
 
-    // 分数更新取决于 "轮到谁"
-    // 如果轮到的是对手，那么这个 result 对他来说是 (1.0 - result)
-    // 为简单起MCTS，我们假定 AI 是 WHITE, 玩家是 BLACK
-    // 我们总是从 WHITE 的角度计算得分 (1.0 = WHITE赢, 0.0 = BLACK赢)
+    double oldScore = node->score.load(std::memory_order_relaxed);
+    double newScore = oldScore + result;
 
-    // 在 MCTS 中，分数通常是针对 *父节点* 的玩家
-    // 我们的 'result' 是从发起模拟的节点 (this) 的 'playerToMove' 角度看的
-    // 所以当回溯到父节点时，父节点的 playerToMove 是相反的
-
-    // 简化的方法：总是累加
-    // TODO: MCTS 的分数更新策略需要非常小心
-    node->score += result;
-
+    while (!node->score.compare_exchange_weak(oldScore, newScore,
+                                              std::memory_order_relaxed,
+                                              std::memory_order_relaxed)) {
+      // 如果失败 (意味着另一个线程修改了它)，
+      // 重新计算 newScore 并重试
+      newScore = oldScore + result;
+    }
     // 切换 result，因为父节点是另一方玩家
     result = 1.0 - result;
 
@@ -205,10 +200,8 @@ std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
   MCTSNode *bestChild = nullptr;
   int maxVisits = -1;
 
-  // (root->mtx 锁是必需的，但 root 的 children 列表在搜索开始后不应再变动)
-  std::lock_guard<std::mutex> lock(root->mtx);
   for (auto &child : root->children) {
-    std::lock_guard<std::mutex> childLock(child->mtx);
+    int childVisits = child->visits.load(std::memory_order_relaxed);
     if (child->visits > maxVisits) {
       maxVisits = child->visits;
       bestChild = child.get();
@@ -229,22 +222,25 @@ void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
   while (!stop) {
     // 1. 选择
     MCTSNode *node = root;
+    MCTSNode *lastValidNode = root;
     while (!node->isTerminal()) {
+      lastValidNode = node;
       if (!node->isFullyExpanded()) {
-        // 2. 扩展
-        node = node->expand(); // expand 内部有锁
+        node = node->expand();
         break;
       } else {
-        node = node->selectChild(); // selectChild 内部有锁
+        node = node->selectChild();
+      }
+
+      if (node == nullptr) {
+        node = lastValidNode;
+        break;
       }
     }
 
-    // 3. 模拟
-    // 模拟是在棋盘副本上进行的，不需要锁
+    
     double result = node->simulate();
 
-    // 4. 反向传播
-    // backpropagate 内部会逐级加锁
     node->backpropagate(result);
   }
 }
