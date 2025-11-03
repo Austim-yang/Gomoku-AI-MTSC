@@ -17,6 +17,8 @@ void Bitboard::reset() {
     currentHash ^= Zobrist::table[i][(int)Player::EMPTY];
   }
   currentHeuristicScore = 0.0;
+  validMovesBitset.reset();
+  validMovesBitset.set(getIndex(BOARD_SIZE / 2, BOARD_SIZE / 2));
 }
 
 bool Bitboard::isValid(int x, int y) const {
@@ -66,8 +68,21 @@ bool Bitboard::makeMove(int x, int y, Player player) {
   // 5. (Zobrist 哈希) XOR 添加 'player' 棋子在 (x,y) 处的哈希值
   currentHash ^= Zobrist::table[index][static_cast<int>(player)];
 
-  // --- 增量更新结束 ---
+  validMovesBitset.reset(index);
+  const int radius = getNeighborRadius();
+  for (int dy = -radius; dy <= radius; ++dy) {
+    for (int dx = -radius; dx <= radius; ++dx) {
+      if (dx == 0 && dy == 0)
+        continue;
 
+      int nx = x + dx;
+      int ny = y + dy;
+
+      if (isValid(nx, ny) && isEmpty(nx, ny)) {
+        validMovesBitset.set(getIndex(nx, ny));
+      }
+    }
+  }
   return true;
 }
 
@@ -104,38 +119,9 @@ std::vector<std::pair<int, int>> Bitboard::getValidMoves() const {
   if (isDraw())
     return moves;
 
-  if (moveCount == 0) {
-    moves.emplace_back(BOARD_SIZE / 2, BOARD_SIZE / 2);
-    return moves;
-  }
-
-  std::bitset<BOARD_AREA> moveSet;
-  const int radius = getNeighborRadius();
-
   for (int i = 0; i < BOARD_AREA; ++i) {
-    if (boards[0][i]) {
-      continue; // 这是空位，跳过
-    }
-
-    // 将 bitset 索引转换回 (x, y)
-    int x = i % BOARD_SIZE;
-    int y = i / BOARD_SIZE;
-
-    // 检查该棋子周围的 8 个邻居
-    for (int dy = -radius; dy <= radius; ++dy) {
-      for (int dx = -radius; dx <= radius; ++dx) {
-        if (dx == 0 && dy == 0)
-          continue;
-
-        int nx = x + dx;
-        int ny = y + dy;
-        int nIdx = getIndex(nx, ny);
-
-        if (isValid(nx, ny) && isEmpty(nx, ny) && !moveSet[nIdx]) {
-          moves.emplace_back(nx, ny);
-          moveSet.set(nIdx);
-        }
-      }
+    if (validMovesBitset[i]) {
+      moves.emplace_back(i % BOARD_SIZE, i / BOARD_SIZE);
     }
   }
   return moves;

@@ -57,4 +57,5 @@ private:
 
   uint64_t currentHash;         // <--- Zobrist 哈希值
   double currentHeuristicScore; // <--- 增量更新的分数
+  std::bitset<BOARD_AREA> validMovesBitset;
 };
