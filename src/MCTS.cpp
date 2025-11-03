@@ -5,6 +5,8 @@
 #include <random>
 #include <thread>
 
+constexpr int VIRTUAL_LOSS_VISITS = 3;
+constexpr double VIRTUAL_LOSS_WINS = 3.0;
 // --- MCTSNode 实现 ---
 
 // 构造函数
@@ -25,15 +27,10 @@ MCTSNode::MCTSNode(const Bitboard &board, Player player, MCTSNode *p,
   if (!terminal) {
     terminal = boardState.isDraw();
     if (!terminal) {
-      untriedMoves = boardState.getValidMoves();
-      // 随机打乱未尝试的移动 (可选, 但有好处)
-      std::shuffle(untriedMoves.begin(), untriedMoves.end(),
-                   std::mt19937(std::random_device()()));
+      untriedMoves = boardState.getValidMovesBitset();
     }
   }
 }
-
-bool MCTSNode::isFullyExpanded() const { return untriedMoves.empty(); }
 
 bool MCTSNode::isTerminal() const { return terminal; }
 
@@ -114,13 +111,25 @@ MCTSNode *MCTSNode::selectChild_NoLock() const {
 // 2. 扩展 (Expansion)
 MCTSNode *MCTSNode::expand() {
   std::pair<int, int> nextMove;
+  int moveIndex = -1;
   {
     std::lock_guard<std::mutex> lock(mtx);
     if (isFullyExpanded()) {
       return this;
     }
-    nextMove = untriedMoves.back();
-    untriedMoves.pop_back();
+    for (int i = 0; i < BOARD_AREA; ++i) {
+      if (untriedMoves.test(i)) {
+        moveIndex = i;
+        untriedMoves.reset(i); // 标记为已尝试
+        break;
+      }
+    }
+    if (moveIndex == -1) {
+      return this;
+    }
+
+    nextMove = {moveIndex % BOARD_SIZE, moveIndex / BOARD_SIZE};
+    ;
   }
 
   Bitboard nextBoard = boardState.clone();
@@ -145,23 +154,29 @@ MCTSNode *MCTSNode::expand() {
 void MCTSNode::expandAllChildren() {
   std::lock_guard<std::mutex> lock(mtx);
 
-  while (!isFullyExpanded()) {
-
-    std::pair<int, int> nextMove = untriedMoves.back();
-    untriedMoves.pop_back();
-
-    Bitboard nextBoard = boardState.clone();
-    nextBoard.makeMove(nextMove.first, nextMove.second, playerToMove);
-
-    Player nextPlayer = (playerToMove == Player::PLAYER_BLACK)
-                            ? Player::PLAYER_WHITE
-                            : Player::PLAYER_BLACK;
-
-    auto newNode =
-        std::make_unique<MCTSNode>(nextBoard, nextPlayer, this, nextMove);
-
-    children.push_back(std::move(newNode));
+  if (isFullyExpanded()) {
+    return;
   }
+
+  for (int moveIndex = 0; moveIndex < BOARD_AREA; ++moveIndex) {
+    if (untriedMoves.test(moveIndex)) {
+      std::pair<int, int> nextMove = {moveIndex % BOARD_SIZE,
+                                      moveIndex / BOARD_SIZE};
+
+      Bitboard nextBoard = boardState.clone();
+      nextBoard.makeMove(nextMove.first, nextMove.second, playerToMove);
+
+      Player nextPlayer = (playerToMove == Player::PLAYER_BLACK)
+                              ? Player::PLAYER_WHITE
+                              : Player::PLAYER_BLACK;
+
+      auto newNode =
+          std::make_unique<MCTSNode>(nextBoard, nextPlayer, this, nextMove);
+
+      children.push_back(std::move(newNode));
+    }
+  }
+  untriedMoves.reset();
 }
 
 // 3. 模拟 (Simulation / Rollout)
@@ -194,26 +209,23 @@ double MCTSNode::simulate() {
   return normalizedScore;
 }
 
-// 4. 反向传播 (Backpropagation)
-void MCTSNode::backpropagate(double result) {
-  MCTSNode *node = this;
-  while (node != nullptr) {
-    node->visits.fetch_add(1, std::memory_order_relaxed);
+void MCTSNode::applyVirtualLoss() {
+  visits.fetch_add(VIRTUAL_LOSS_VISITS, std::memory_order_relaxed);
+  score.fetch_add(VIRTUAL_LOSS_WINS, std::memory_order_relaxed);
+}
 
-    double oldScore = node->score.load(std::memory_order_relaxed);
-    double newScore = oldScore + result;
+void MCTSNode::revertVirtualLoss(double realResult) {
+  visits.fetch_add(1 - VIRTUAL_LOSS_VISITS, std::memory_order_relaxed);
 
-    while (!node->score.compare_exchange_weak(oldScore, newScore,
-                                              std::memory_order_relaxed,
-                                              std::memory_order_relaxed)) {
-      // 如果失败 (意味着另一个线程修改了它)，
-      // 重新计算 newScore 并重试
-      newScore = oldScore + result;
-    }
-    // 切换 result，因为父节点是另一方玩家
-    result = 1.0 - result;
+  double scoreDelta = realResult - VIRTUAL_LOSS_WINS;
 
-    node = node->parent;
+  // 使用 compare_exchange_weak 来原子地更新 double
+  double oldScore = score.load(std::memory_order_relaxed);
+  double newScore = oldScore + scoreDelta;
+  while (!score.compare_exchange_weak(oldScore, newScore,
+                                      std::memory_order_relaxed,
+                                      std::memory_order_relaxed)) {
+    newScore = oldScore + scoreDelta;
   }
 }
 
@@ -289,30 +301,42 @@ std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
 void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
                            std::atomic<bool> &stop) {
   while (!stop) {
-    // 1. 选择
-    MCTSNode *node = root->selectChild_NoLock();
-    if (node == nullptr) {
-      continue;
-    }
+    std::vector<MCTSNode *> path;
+    MCTSNode *node = root;
     MCTSNode *lastValidNode = root;
-    while (!node->isTerminal()) {
+    while (true) {
       lastValidNode = node;
+      node->applyVirtualLoss();
+      path.push_back(node);
+
+      if (node->isTerminal()) {
+        break;
+      }
+
       if (!node->isFullyExpanded()) {
         node = node->expand();
+        node->applyVirtualLoss();
+        path.push_back(node);
         break;
       } else {
-        node = node->selectChild();
-      }
+        if (node == root) {
+          node = node->selectChild_NoLock();
+        } else {
+          node = node->selectChild();
+        }
 
-      if (node == nullptr) {
-        node = lastValidNode;
-        break;
+        if (node == nullptr) {
+          node = lastValidNode;
+          break;
+        }
       }
     }
 
-    
     double result = node->simulate();
 
-    node->backpropagate(result);
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+      (*it)->revertVirtualLoss(result);
+      result = 1.0 - result; // 切换玩家视角
+    }
   }
 }

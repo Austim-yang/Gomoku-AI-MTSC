@@ -37,6 +37,10 @@ public:
   uint64_t getHash() const { return currentHash; }
   double getHeuristicScore() const { return currentHeuristicScore; }
 
+  const std::bitset<BOARD_AREA> &getValidMovesBitset() const {
+    return validMovesBitset;
+  }
+
 private:
   // 将 (x, y) 转换为 bitset 的索引
   inline int getIndex(int x, int y) const { return y * BOARD_SIZE + x; }
