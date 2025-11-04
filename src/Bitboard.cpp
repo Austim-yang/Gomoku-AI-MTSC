@@ -16,6 +16,8 @@ void Bitboard::reset() {
   for (int i = 0; i < BOARD_AREA; ++i) {
     currentHash ^= Zobrist::table[i][(int)Player::EMPTY];
   }
+  currentPlayerForHash = Player::PLAYER_BLACK;
+  currentHash ^= Zobrist::turnHash[static_cast<int>(currentPlayerForHash)];
   currentHeuristicScore = 0.0;
   validMovesBitset.reset();
   validMovesBitset.set(getIndex(BOARD_SIZE / 2, BOARD_SIZE / 2));
@@ -67,7 +69,11 @@ bool Bitboard::makeMove(int x, int y, Player player) {
 
   // 5. (Zobrist 哈希) XOR 添加 'player' 棋子在 (x,y) 处的哈希值
   currentHash ^= Zobrist::table[index][static_cast<int>(player)];
-
+  currentHash ^= Zobrist::turnHash[static_cast<int>(currentPlayerForHash)];
+  currentPlayerForHash = (currentPlayerForHash == Player::PLAYER_BLACK)
+                             ? Player::PLAYER_WHITE
+                             : Player::PLAYER_BLACK;
+  currentHash ^= Zobrist::turnHash[static_cast<int>(currentPlayerForHash)];
   validMovesBitset.reset(index);
   const int radius = getNeighborRadius();
   for (int dy = -radius; dy <= radius; ++dy) {
