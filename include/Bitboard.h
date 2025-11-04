@@ -60,6 +60,7 @@ private:
   int moveCount;
 
   uint64_t currentHash;         // <--- Zobrist 哈希值
+  Player currentPlayerForHash;
   double currentHeuristicScore; // <--- 增量更新的分数
   std::bitset<BOARD_AREA> validMovesBitset;
 };
