@@ -42,45 +42,6 @@ bool MCTSNode::isTerminal() const { return terminal; }
 
 // 1. 选择 (Selection)
 MCTSNode *MCTSNode::selectChild() {
-
-  MCTSNode *bestChild = nullptr;
-  double bestScore = -1e9; // 负无穷
-
-  std::lock_guard<std::mutex> lock(mtx);
-
-  // UCT 算法
-  // score / visits + C * sqrt(log(parent_visits) / visits)
-  for (auto &child : children) {
-
-    double uCVT = 0.0; // 子节点的平均得分 (Win Rate)
-    double explorationTerm = 0.0;
-
-    int childVisits = child->visits.load(std::memory_order_relaxed);
-    double childScore = child->score.load(std::memory_order_relaxed);
-
-    if (childVisits == 0) {
-      // 优先选择未访问过的节点
-      return child.get();
-    } else {
-      uCVT = (childScore / childVisits);
-
-      explorationTerm =
-          1.414 * std::sqrt(std::log(static_cast<double>(
-                                this->visits.load(std::memory_order_relaxed))) /
-                            childVisits);
-    }
-
-    double uctScore = (1.0 - uCVT) + explorationTerm;
-
-    if (uctScore > bestScore) {
-      bestScore = uctScore;
-      bestChild = child.get();
-    }
-  }
-  return bestChild;
-}
-
-MCTSNode *MCTSNode::selectChild_NoLock() const {
   MCTSNode *bestChild = nullptr;
   double bestScore = -1e9;
 
@@ -332,11 +293,8 @@ void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
         path.push_back(node);
         break;
       } else {
-        if (node == root) {
-          node = node->selectChild_NoLock();
-        } else {
-          node = node->selectChild();
-        }
+
+        node = node->selectChild();
 
         if (node == nullptr) {
           node = lastValidNode;
