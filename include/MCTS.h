@@ -3,7 +3,6 @@
 #include "Bitboard.h"
 #include <algorithm>
 #include <atomic>
-#include <bitset>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -64,7 +63,7 @@ public:
   MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
            MCTSNode *parent = nullptr, std::pair<int, int> move = {-1, -1});
 
-  bool isFullyExpanded() const { return untriedMoves.none(); }
+  bool isFullyExpanded() const;
   bool isTerminal() const;
 
   // UCT (Upper Confidence Bound for Trees) 算法选择最佳子节点
@@ -78,7 +77,6 @@ public:
 
   void applyVirtualLoss();
   void revertVirtualLoss(double realResult);
-  std::mutex mtx; // !! 关键: 保护节点的线程安全
 
   friend class MCTS_AI;
 
@@ -89,9 +87,10 @@ private:
 
   MCTSNode *parent;
   std::vector<std::unique_ptr<MCTSNode>> children;
+  mutable std::mutex expandMtx;
+  mutable std::shared_mutex childrenMtx;
 
-  std::bitset<BOARD_AREA> untriedMoves;
-
+  std::vector<int> untriedMoveIndices;
   std::atomic<int> visits;
   std::atomic<double> score;
 

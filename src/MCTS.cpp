@@ -1,12 +1,19 @@
 #include "MCTS.h"
 #include "Heuristic.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <random>
 #include <thread>
 
 constexpr int VIRTUAL_LOSS_VISITS = 3;
 constexpr double VIRTUAL_LOSS_WINS = 3.0;
 // --- MCTSNode 实现 ---
+
+bool MCTSNode::isFullyExpanded() const {
+  std::lock_guard<std::mutex> lock(expandMtx);
+  return untriedMoveIndices.empty();
+}
 
 // 构造函数
 MCTSNode::MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
@@ -26,7 +33,16 @@ MCTSNode::MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
   if (!terminal) {
     terminal = boardState.isDraw();
     if (!terminal) {
-      untriedMoves = boardState.getValidMovesBitset();
+      const auto &validMoves = boardState.getValidMovesBitset();
+      untriedMoveIndices.reserve(validMoves.count());
+      for (int i = 0; i < BOARD_AREA; ++i) {
+        if (validMoves.test(i)) {
+          untriedMoveIndices.push_back(i);
+        }
+      }
+      std::random_device rd;
+      std::mt19937 g(rd());
+      std::shuffle(untriedMoveIndices.begin(), untriedMoveIndices.end(), g);
       TTEntry *entry = tt.find(boardState.getHash());
       if (entry) {
         visits.store(entry->visits.load(std::memory_order_relaxed),
@@ -42,6 +58,7 @@ bool MCTSNode::isTerminal() const { return terminal; }
 
 // 1. 选择 (Selection)
 MCTSNode *MCTSNode::selectChild() {
+  std::shared_lock<std::shared_mutex> lock(childrenMtx);
   MCTSNode *bestChild = nullptr;
   double bestScore = -1e9;
 
@@ -80,25 +97,15 @@ MCTSNode *MCTSNode::expand(ConcurrentTT &tt) {
   std::pair<int, int> nextMove;
   int moveIndex = -1;
   {
-    std::lock_guard<std::mutex> lock(mtx);
-    if (isFullyExpanded()) {
-      return this;
+    std::lock_guard<std::mutex> lock(expandMtx); // 锁定 untriedMoveIndices
+    if (untriedMoveIndices.empty()) {
+      return this; // 没有可扩展的了
     }
-    for (int i = 0; i < BOARD_AREA; ++i) {
-      if (untriedMoves.test(i)) {
-        moveIndex = i;
-        untriedMoves.reset(i); // 标记为已尝试
-        break;
-      }
-    }
-    if (moveIndex == -1) {
-      return this;
-    }
-
-    nextMove = {moveIndex % BOARD_SIZE, moveIndex / BOARD_SIZE};
-    ;
+    moveIndex = untriedMoveIndices.back();
+    untriedMoveIndices.pop_back();
   }
 
+  nextMove = {moveIndex % BOARD_SIZE, moveIndex / BOARD_SIZE};
   Bitboard nextBoard = boardState.clone();
   nextBoard.makeMove(nextMove.first, nextMove.second, playerToMove);
 
@@ -111,7 +118,7 @@ MCTSNode *MCTSNode::expand(ConcurrentTT &tt) {
   MCTSNode *newNodePtr = newNode.get();
 
   {
-    std::lock_guard<std::mutex> lock(mtx);
+    std::unique_lock<std::shared_mutex> lock(childrenMtx);
     children.push_back(std::move(newNode));
   }
 
@@ -119,31 +126,30 @@ MCTSNode *MCTSNode::expand(ConcurrentTT &tt) {
 }
 
 void MCTSNode::expandAllChildren(ConcurrentTT &tt) {
-  std::lock_guard<std::mutex> lock(mtx);
+  std::lock_guard<std::mutex> expandLock(expandMtx);
+  std::unique_lock<std::shared_mutex> childrenLock(childrenMtx);
 
-  if (isFullyExpanded()) {
+  if (untriedMoveIndices.empty()) {
     return;
   }
 
-  for (int moveIndex = 0; moveIndex < BOARD_AREA; ++moveIndex) {
-    if (untriedMoves.test(moveIndex)) {
-      std::pair<int, int> nextMove = {moveIndex % BOARD_SIZE,
-                                      moveIndex / BOARD_SIZE};
+  for (int moveIndex : untriedMoveIndices) {
+    std::pair<int, int> nextMove = {moveIndex % BOARD_SIZE,
+                                    moveIndex / BOARD_SIZE};
 
-      Bitboard nextBoard = boardState.clone();
-      nextBoard.makeMove(nextMove.first, nextMove.second, playerToMove);
+    Bitboard nextBoard = boardState.clone();
+    nextBoard.makeMove(nextMove.first, nextMove.second, playerToMove);
 
-      Player nextPlayer = (playerToMove == Player::PLAYER_BLACK)
-                              ? Player::PLAYER_WHITE
-                              : Player::PLAYER_BLACK;
+    Player nextPlayer = (playerToMove == Player::PLAYER_BLACK)
+                            ? Player::PLAYER_WHITE
+                            : Player::PLAYER_BLACK;
 
-      auto newNode =
-          std::make_unique<MCTSNode>(nextBoard, nextPlayer, tt, this, nextMove);
+    auto newNode =
+        std::make_unique<MCTSNode>(nextBoard, nextPlayer, tt, this, nextMove);
 
-      children.push_back(std::move(newNode));
-    }
+    children.push_back(std::move(newNode));
   }
-  untriedMoves.reset();
+  untriedMoveIndices.clear();
 }
 
 // 3. 模拟 (Simulation / Rollout)

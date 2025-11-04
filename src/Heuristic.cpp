@@ -3,7 +3,6 @@
 #include <vector>
 
 // --- 启发式分数定义 ---
-// 这些分数是经过精心设计的，用于五子棋评估
 const double Heuristics::SCORE_FIVE = 100000000.0;
 const double Heuristics::SCORE_LIVE_FOUR = 10000000.0;
 const double Heuristics::SCORE_LIVE_THREE = 200000.0;
@@ -20,7 +19,6 @@ struct InternalPattern {
 };
 
 const std::vector<InternalPattern> &getInternalPatterns() {
-  // 这些分数定义现在是此函数的局部常量
   const double SCORE_DEAD_FOUR = 500000.0;
   const double SCORE_DEAD_THREE = 5000.0;
   const double SCORE_LIVE_TWO = 1000.0;
