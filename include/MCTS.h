@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bitboard.h"
+#include <algorithm>
 #include <atomic>
 #include <bitset>
 #include <chrono>
@@ -105,6 +106,12 @@ public:
   // AI 入口: 寻找最佳落子
   std::pair<int, int> findBestMove(const Bitboard &currentBoard,
                                    Player aiPlayer);
+
+  void setTimeLimit(std::chrono::milliseconds time) { timeLimit = time; }
+
+  void setNumThreads(int num) {
+    numThreads = std::max(1, num);
+  }
 
   void clearTT();
 

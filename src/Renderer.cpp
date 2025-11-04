@@ -181,8 +181,12 @@ void Renderer::drawUI() {
       ImGui::Checkbox("AI Plays Black", &gameManager.settings.aiPlaysBlack);
   ImGui::EndDisabled();
   if (aiSettingsChanged && gameManager.getState() != GameState::AI_THINKING) {
-    // 提醒: AI设置将在下一局游戏或下一次AI移动时生效
-    ImGui::Text("Settings will apply on next game or AI move.");
+    // 实时应用设置
+    gameManager.updateAISettings();
+    ImGui::Text("Settings applied.");
+  } else if (aiSettingsChanged) {
+    // 如果 AI 正在思考，则稍后应用
+    ImGui::Text("Settings will apply after AI finishes thinking.");
   }
 
   ImGui::Separator();

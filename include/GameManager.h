@@ -32,7 +32,7 @@ public:
 
   // 玩家尝试落子
   bool tryHumanMove(int x, int y);
-
+  void updateAISettings();
   // 获取只读的棋盘引用 (给 Renderer 用)
   const Bitboard &getBoard() const { return board; }
   GameState getState() const { return gameState; }

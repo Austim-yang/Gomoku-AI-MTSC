@@ -120,7 +120,7 @@ double Heuristics::evaluateLine(const std::vector<Player> &line, Player perspect
             my_line_str[pos + i] = 'Z'; // 'Z' = 已消耗
           }
         }
-        pos = my_line_str.find(pat.pattern, pos);
+        pos = my_line_str.find(pat.pattern);
       }
     }
   }

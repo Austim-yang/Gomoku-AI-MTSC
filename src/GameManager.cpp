@@ -13,6 +13,7 @@ void GameManager::newGame() {
     try {
       aiMoveFuture.get();
     } catch (const std::exception &e) {
+      aiMoveFuture = {};
     }
   }
   if (ai) {
@@ -124,5 +125,12 @@ void GameManager::update() {
         switchPlayer();
       }
     }
+  }
+}
+
+void GameManager::updateAISettings() {
+  if (ai) {
+    ai->setTimeLimit(std::chrono::milliseconds(settings.aiTimeLimitMs));
+    ai->setNumThreads(settings.aiThreadCount);
   }
 }

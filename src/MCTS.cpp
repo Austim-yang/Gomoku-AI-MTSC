@@ -56,13 +56,13 @@ MCTSNode *MCTSNode::selectChild() {
     double explorationTerm = 0.0;
 
     int childVisits = child->visits.load(std::memory_order_relaxed);
+    double childScore = child->score.load(std::memory_order_relaxed);
 
-    if (child->visits == 0) {
+    if (childVisits == 0) {
       // 优先选择未访问过的节点
       return child.get();
     } else {
-      double childScore = child->score.load(std::memory_order_relaxed);
-      uCVT = (child->score / child->visits);
+      uCVT = (childScore / childVisits);
 
       explorationTerm =
           1.414 * std::sqrt(std::log(static_cast<double>(
@@ -71,7 +71,7 @@ MCTSNode *MCTSNode::selectChild() {
     }
 
     double uctScore = (1.0 - uCVT) + explorationTerm;
-    
+
     if (uctScore > bestScore) {
       bestScore = uctScore;
       bestChild = child.get();
@@ -89,12 +89,12 @@ MCTSNode *MCTSNode::selectChild_NoLock() const {
     double uCVT = 0.0;
     double explorationTerm = 0.0;
 
-    int childVisits = child->visits.load(std::memory_order_relaxed); //
+    int childVisits = child->visits.load(std::memory_order_relaxed);
+    double childScore = child->score.load(std::memory_order_relaxed);
 
     if (childVisits == 0) {
       return child.get();
     } else {
-      double childScore = child->score.load(std::memory_order_relaxed); //
       uCVT = (childScore / childVisits);
 
       explorationTerm =
@@ -265,7 +265,7 @@ std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
   std::atomic<bool> stop(false);
 
   // 启动 N-1 个后台线程 (主线程也算一个)
-  for (int i = 0; i < numThreads; ++i) {
+  for (int i = 0; i < numThreads - 1; ++i) {
     threads.emplace_back(&MCTS_AI::searchThread, this, root.get(), aiPlayer,
                          std::ref(stop));
   }
