@@ -78,6 +78,8 @@ public:
   void applyVirtualLoss();
   void revertVirtualLoss(double realResult);
 
+  MCTSNode *findChildByMove(std::pair<int, int> move);
+  std::unique_ptr<MCTSNode> detachChild(MCTSNode *childToDetach);
   friend class MCTS_AI;
 
 private:
@@ -103,7 +105,8 @@ public:
 
   // AI 入口: 寻找最佳落子
   std::pair<int, int> findBestMove(const Bitboard &currentBoard,
-                                   Player aiPlayer);
+                                   Player aiPlayer,
+                                   std::pair<int, int> opponentLastMove);
 
   void setTimeLimit(std::chrono::milliseconds time) { timeLimit = time; }
 
@@ -112,6 +115,7 @@ public:
   }
 
   void clearTT();
+  void resetTree();
 
 private:
   void searchThread(MCTSNode *root, Player aiPlayer, std::atomic<bool> &stop);
@@ -121,4 +125,7 @@ private:
   double uctK; // UCT 的探索常数
 
   std::unique_ptr<ConcurrentTT> tt;
+
+  std::unique_ptr<MCTSNode> m_currentRoot;
+  std::pair<int, int> m_aiLastMove;
 };

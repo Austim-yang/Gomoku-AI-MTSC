@@ -18,6 +18,7 @@ void GameManager::newGame() {
   }
   if (ai) {
     ai->clearTT();
+    ai->resetTree();
   }
   board.reset();
   winner = Player::EMPTY;
@@ -29,14 +30,14 @@ void GameManager::newGame() {
     aiPlayer = Player::EMPTY;             // （此变量在此模式下未使用）
     currentPlayer = Player::PLAYER_BLACK; // 黑方 AI 先行
     gameState = GameState::AI_THINKING;
-    requestAIMove(Player::PLAYER_BLACK); // 启动黑方 AI
-  } else if (settings.aiPlaysBlack) {    //
+    requestAIMove(Player::PLAYER_BLACK, {-1, -1}); // 启动黑方 AI
+  } else if (settings.aiPlaysBlack) {              //
     // 玩家 vs AI (AI执黑)
     humanPlayer = Player::PLAYER_WHITE;
     aiPlayer = Player::PLAYER_BLACK;
     currentPlayer = Player::PLAYER_BLACK;
     gameState = GameState::AI_THINKING;
-    requestAIMove(Player::PLAYER_BLACK); // 启动黑方 AI
+    requestAIMove(Player::PLAYER_BLACK, {-1, -1}); // 启动黑方 AI
   } else {
     // 玩家 vs AI (玩家执黑)
     humanPlayer = Player::PLAYER_BLACK;
@@ -75,11 +76,11 @@ void GameManager::switchPlayer() {
   if (settings.aiVsAiMode) {
     // AI vs AI 模式: 总是轮到 AI 思考
     gameState = GameState::AI_THINKING;
-    requestAIMove(currentPlayer); // 启动当前玩家 (黑或白) 的 AI
+    requestAIMove(currentPlayer, lastMove); // 启动当前玩家 (黑或白) 的 AI
   } else if (currentPlayer == aiPlayer) {
     // 玩家 vs AI 模式: 轮到 AI 思考
     gameState = GameState::AI_THINKING;
-    requestAIMove(aiPlayer); // 启动 AI
+    requestAIMove(aiPlayer, lastMove); // 启动 AI
   } else {
     // 玩家 vs AI 模式: 轮到玩家
     gameState = GameState::PLAYER_TURN;
@@ -87,10 +88,12 @@ void GameManager::switchPlayer() {
 }
 
 // 异步启动 AI
-void GameManager::requestAIMove(Player playerToMove) {
-  aiMoveFuture = std::async(std::launch::async, [this, playerToMove]() {
-    return ai->findBestMove(board, playerToMove);
-  });
+void GameManager::requestAIMove(Player playerToMove,
+                                std::pair<int, int> opponentMove) {
+  aiMoveFuture =
+      std::async(std::launch::async, [this, playerToMove, opponentMove]() {
+        return ai->findBestMove(board, playerToMove, opponentMove);
+      });
 }
 
 // 游戏主循环调用

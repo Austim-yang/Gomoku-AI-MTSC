@@ -42,7 +42,7 @@ public:
   GameSettings settings; // ImGui 可以直接修改这个
 
 private:
-  void requestAIMove(Player playerToMove);
+  void requestAIMove(Player playerToMove, std::pair<int, int> opponentMove);
   void switchPlayer();
 
   Bitboard board;

@@ -8,6 +8,7 @@
 
 constexpr int VIRTUAL_LOSS_VISITS = 3;
 constexpr double VIRTUAL_LOSS_WINS = 3.0;
+constexpr int MCTS_MAX_BRANCHING_FACTOR = 20;
 // --- MCTSNode 实现 ---
 
 bool MCTSNode::isFullyExpanded() const {
@@ -202,10 +203,33 @@ void MCTSNode::revertVirtualLoss(double realResult) {
   }
 }
 
+MCTSNode *MCTSNode::findChildByMove(std::pair<int, int> move) {
+  std::shared_lock<std::shared_mutex> lock(childrenMtx); // 读锁
+  for (const auto &child : children) {
+    if (child->move == move) {
+      return child.get();
+    }
+  }
+  return nullptr;
+}
+
+std::unique_ptr<MCTSNode> MCTSNode::detachChild(MCTSNode *childToDetach) {
+  std::unique_lock<std::shared_mutex> lock(childrenMtx); // 写锁
+  for (auto it = children.begin(); it != children.end(); ++it) {
+    if (it->get() == childToDetach) {
+      std::unique_ptr<MCTSNode> detachedNode = std::move(*it);
+      children.erase(it);
+      return detachedNode;
+    }
+  }
+  return nullptr;
+}
+
 // --- MCTS_AI 实现 ---
 
 MCTS_AI::MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit)
-    : numThreads(numThreads), timeLimit(timeLimit), uctK(1.414) {
+    : numThreads(numThreads), timeLimit(timeLimit), uctK(1.414),
+      m_aiLastMove({-1, -1}) {
   if (this->numThreads <= 0)
     this->numThreads = 1;
   tt = std::make_unique<ConcurrentTT>(65536);
@@ -217,34 +241,64 @@ void MCTS_AI::clearTT() {
   }
 }
 
+void MCTS_AI::resetTree() {
+  m_currentRoot.reset();
+  m_aiLastMove = {-1, -1};
+}
+
 // 启动多线程搜索
-std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
-                                          Player aiPlayer) {
+std::pair<int, int>
+MCTS_AI::findBestMove(const Bitboard &currentBoard, Player aiPlayer,
+                      std::pair<int, int> opponentLastMove) {
   std::cout << "AI is thinking..." << std::endl;
   auto startTime = std::chrono::high_resolution_clock::now();
+  bool treeReused = false;
+  if (m_currentRoot) {
+    MCTSNode *aiMoveNode = m_currentRoot->findChildByMove(m_aiLastMove);
 
-  // 创建根节点
-  auto root = std::make_unique<MCTSNode>(currentBoard, aiPlayer, *tt, nullptr,
-                                         std::make_pair(-1, -1));
+    if (aiMoveNode) {
+      MCTSNode *opponentMoveNode =
+          aiMoveNode->findChildByMove(opponentLastMove);
 
-  root->expandAllChildren(*tt);
+      if (opponentMoveNode) {
+        std::unique_ptr<MCTSNode> newRoot =
+            aiMoveNode->detachChild(opponentMoveNode);
+        m_currentRoot = std::move(newRoot);
+        m_currentRoot->parent = nullptr;
+        std::cout << "Tree reused. Root visits: " << m_currentRoot->visits
+                  << std::endl;
+        treeReused = true;
+      } else {
+        std::cout << "Opponent move not in tree. Discarding tree." << std::endl;
+        m_currentRoot.reset();
+      }
+    } else {
+      std::cout << "AI move not in tree. Discarding tree." << std::endl;
+      m_currentRoot.reset();
+    }
+  }
+  if (!m_currentRoot) {
+    std::cout << "Creating new tree root." << std::endl;
+    m_currentRoot = std::make_unique<MCTSNode>(currentBoard, aiPlayer, *tt,
+                                               nullptr, std::make_pair(-1, -1));
+  }
+
+  // m_currentRoot->expandAllChildren(*tt);
   std::vector<std::thread> threads;
   std::atomic<bool> stop(false);
 
   // 启动 N-1 个后台线程 (主线程也算一个)
   for (int i = 0; i < numThreads - 1; ++i) {
-    threads.emplace_back(&MCTS_AI::searchThread, this, root.get(), aiPlayer,
-                         std::ref(stop));
+    threads.emplace_back(&MCTS_AI::searchThread, this, m_currentRoot.get(),
+                         aiPlayer, std::ref(stop));
   }
 
-  // 主线程 (第 N 个线程) 也参与搜索
-  // 它会在这里阻塞，直到计时器结束
   std::thread timerThread([&]() {
     std::this_thread::sleep_for(timeLimit);
     stop = true; // 发送停止信号
   });
 
-  searchThread(root.get(), aiPlayer, stop);
+  searchThread(m_currentRoot.get(), aiPlayer, stop);
 
   // 等待计时器线程和所有工作线程结束
   timerThread.join();
@@ -255,25 +309,27 @@ std::pair<int, int> MCTS_AI::findBestMove(const Bitboard &currentBoard,
   auto endTime = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double> diff = endTime - startTime;
   std::cout << "Thinking finished in " << diff.count() << "s" << std::endl;
-  std::cout << "Total simulations: " << root->visits << std::endl;
+  std::cout << "Total simulations: " << m_currentRoot->visits << std::endl;
 
   // 搜索完成，选择访问次数最多的子节点
   MCTSNode *bestChild = nullptr;
   int maxVisits = -1;
 
-  for (auto &child : root->children) {
+  std::shared_lock<std::shared_mutex> lock(m_currentRoot->childrenMtx);
+  for (auto &child : m_currentRoot->children) {
     int childVisits = child->visits.load(std::memory_order_relaxed);
-    if (child->visits > maxVisits) {
-      maxVisits = child->visits;
+    if (childVisits > maxVisits) {
+      maxVisits = childVisits;
       bestChild = child.get();
     }
   }
 
   if (bestChild) {
+    m_aiLastMove = bestChild->move;
     return bestChild->move;
   }
 
-  // 如果没有子节点 (不太可能)
+  m_aiLastMove = {-1, -1};
   return {-1, -1};
 }
 
