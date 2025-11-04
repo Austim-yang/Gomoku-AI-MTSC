@@ -54,7 +54,8 @@ private:
   Player aiPlayer;
 
   std::pair<int, int> lastMove;
-  std::unique_ptr<MCTS_AI> ai;
+  std::unique_ptr<MCTS_AI> ai_black;
+  std::unique_ptr<MCTS_AI> ai_white;
   // 异步计算 AI 移动
   std::future<std::pair<int, int>> aiMoveFuture;
 };

@@ -2,7 +2,10 @@
 #include <iostream>
 
 GameManager::GameManager() {
-  ai = std::make_unique<MCTS_AI>(
+  ai_black = std::make_unique<MCTS_AI>(
+      settings.aiThreadCount,
+      std::chrono::milliseconds(settings.aiTimeLimitMs));
+  ai_white = std::make_unique<MCTS_AI>(
       settings.aiThreadCount,
       std::chrono::milliseconds(settings.aiTimeLimitMs));
   newGame();
@@ -16,9 +19,13 @@ void GameManager::newGame() {
       aiMoveFuture = {};
     }
   }
-  if (ai) {
-    ai->clearTT();
-    ai->resetTree();
+  if (ai_black) {
+    ai_black->clearTT();
+    ai_black->resetTree();
+  }
+  if (ai_white) {
+    ai_white->clearTT();
+    ai_white->resetTree();
   }
   board.reset();
   winner = Player::EMPTY;
@@ -90,9 +97,12 @@ void GameManager::switchPlayer() {
 // 异步启动 AI
 void GameManager::requestAIMove(Player playerToMove,
                                 std::pair<int, int> opponentMove) {
-  aiMoveFuture =
-      std::async(std::launch::async, [this, playerToMove, opponentMove]() {
-        return ai->findBestMove(board, playerToMove, opponentMove);
+  MCTS_AI *currentAI =
+      (playerToMove == Player::PLAYER_BLACK) ? ai_black.get() : ai_white.get();
+
+  aiMoveFuture = std::async(
+      std::launch::async, [this, currentAI, playerToMove, opponentMove]() {
+        return currentAI->findBestMove(board, playerToMove, opponentMove);
       });
 }
 
@@ -132,8 +142,12 @@ void GameManager::update() {
 }
 
 void GameManager::updateAISettings() {
-  if (ai) {
-    ai->setTimeLimit(std::chrono::milliseconds(settings.aiTimeLimitMs));
-    ai->setNumThreads(settings.aiThreadCount);
+  if (ai_black) {
+    ai_black->setTimeLimit(std::chrono::milliseconds(settings.aiTimeLimitMs));
+    ai_black->setNumThreads(settings.aiThreadCount);
+  }
+  if (ai_white) {
+    ai_white->setTimeLimit(std::chrono::milliseconds(settings.aiTimeLimitMs));
+    ai_white->setNumThreads(settings.aiThreadCount);
   }
 }
