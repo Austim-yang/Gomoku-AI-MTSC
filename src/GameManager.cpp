@@ -2,12 +2,15 @@
 #include <iostream>
 
 GameManager::GameManager() {
+  m_sharedTT = std::make_shared<ConcurrentTT>(65536);
   ai_black = std::make_unique<MCTS_AI>(
-      settings.aiThreadCount,
-      std::chrono::milliseconds(settings.aiTimeLimitMs));
+      settings.aiThreadCount, std::chrono::milliseconds(settings.aiTimeLimitMs),
+      m_sharedTT // 注入共享 TT
+  );
   ai_white = std::make_unique<MCTS_AI>(
-      settings.aiThreadCount,
-      std::chrono::milliseconds(settings.aiTimeLimitMs));
+      settings.aiThreadCount, std::chrono::milliseconds(settings.aiTimeLimitMs),
+      m_sharedTT // 注入共享 TT
+  );
   newGame();
 }
 
@@ -19,12 +22,13 @@ void GameManager::newGame() {
       aiMoveFuture = {};
     }
   }
+  if (m_sharedTT) {
+    m_sharedTT->clear();
+  }
   if (ai_black) {
-    ai_black->clearTT();
     ai_black->resetTree();
   }
   if (ai_white) {
-    ai_white->clearTT();
     ai_white->resetTree();
   }
   board.reset();

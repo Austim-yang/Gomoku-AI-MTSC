@@ -101,7 +101,8 @@ private:
 
 class MCTS_AI {
 public:
-  MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit);
+  MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit,
+          std::shared_ptr<ConcurrentTT> sharedTT);
 
   // AI 入口: 寻找最佳落子
   std::pair<int, int> findBestMove(const Bitboard &currentBoard,
@@ -124,7 +125,7 @@ private:
   std::chrono::milliseconds timeLimit;
   double uctK; // UCT 的探索常数
 
-  std::unique_ptr<ConcurrentTT> tt;
+  std::shared_ptr<ConcurrentTT> tt;
 
   std::unique_ptr<MCTSNode> m_currentRoot;
   std::pair<int, int> m_aiLastMove;

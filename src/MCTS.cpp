@@ -227,12 +227,12 @@ std::unique_ptr<MCTSNode> MCTSNode::detachChild(MCTSNode *childToDetach) {
 
 // --- MCTS_AI 实现 ---
 
-MCTS_AI::MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit)
+MCTS_AI::MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit,
+                 std::shared_ptr<ConcurrentTT> sharedTT)
     : numThreads(numThreads), timeLimit(timeLimit), uctK(1.414),
-      m_aiLastMove({-1, -1}) {
+      m_aiLastMove({-1, -1}), tt(sharedTT) {
   if (this->numThreads <= 0)
     this->numThreads = 1;
-  tt = std::make_unique<ConcurrentTT>(65536);
 }
 
 void MCTS_AI::clearTT() {

@@ -56,6 +56,7 @@ private:
   std::pair<int, int> lastMove;
   std::unique_ptr<MCTS_AI> ai_black;
   std::unique_ptr<MCTS_AI> ai_white;
+  std::shared_ptr<ConcurrentTT> m_sharedTT;
   // 异步计算 AI 移动
   std::future<std::pair<int, int>> aiMoveFuture;
 };
