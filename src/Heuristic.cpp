@@ -1,5 +1,4 @@
 #include "Heuristic.h"
-#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -7,74 +6,158 @@
 // 这些分数是经过精心设计的，用于五子棋评估
 const double Heuristics::SCORE_FIVE = 100000000.0;
 const double Heuristics::SCORE_LIVE_FOUR = 10000000.0;
-const double SCORE_DEAD_FOUR = 500000.0; // 冲四 / 死四
 const double Heuristics::SCORE_LIVE_THREE = 200000.0;
-const double SCORE_DEAD_THREE = 5000.0;  // 眠三 / 死三
-const double SCORE_LIVE_TWO = 1000.0;    // 活二
-const double SCORE_DEAD_TWO = 100.0;     // 眠二 / 死二
-const double SCORE_LIVE_ONE = 10.0;      // 活一
-const double SCORE_DEAD_ONE = 1.0;       // 眠一
 
-struct Pattern {
-  std::string pattern;
+namespace {
+
+const int OWN = 1;
+const int OPP = 2;
+const int EMPTY = 0;
+
+struct InternalPattern {
+  std::vector<int> pattern;
   double score;
 };
 
-const std::vector<Pattern> allPatterns = {
-    // 五连 (最高)
-    {"OOOOO", Heuristics::SCORE_FIVE},
+const std::vector<InternalPattern> &getInternalPatterns() {
+  // 这些分数定义现在是此函数的局部常量
+  const double SCORE_DEAD_FOUR = 500000.0;
+  const double SCORE_DEAD_THREE = 5000.0;
+  const double SCORE_LIVE_TWO = 1000.0;
+  const double SCORE_DEAD_TWO = 100.0;
+  const double SCORE_DEAD_ONE = 1.0;
 
-    // 活四
-    {"EOOOOE", Heuristics::SCORE_LIVE_FOUR},
+  // 辅助函数，将 "OEX" 字符串转换为 {OWN, EMPTY, OPP}
+  auto P = [](const std::string &s) -> std::vector<int> {
+    std::vector<int> v;
+    v.reserve(s.length());
+    for (char c : s) {
+      if (c == 'O')
+        v.push_back(OWN);
+      else if (c == 'X')
+        v.push_back(OPP);
+      else if (c == 'E')
+        v.push_back(EMPTY);
+    }
+    return v;
+  };
 
-    // 冲四 / 死四
-    {"XOOOOE", SCORE_DEAD_FOUR},
-    {"EOOOOX", SCORE_DEAD_FOUR},
-    {"OOEOO", SCORE_DEAD_FOUR},
-    {"OEOOO", SCORE_DEAD_FOUR},
-    {"OOOEO", SCORE_DEAD_FOUR},
+  static const std::vector<InternalPattern> internalPatterns = {
+      // 五连
+      {P("OOOOO"), Heuristics::SCORE_FIVE},
+      // 活四
+      {P("EOOOOE"), Heuristics::SCORE_LIVE_FOUR},
+      // 冲四 / 死四
+      {P("XOOOOE"), SCORE_DEAD_FOUR},
+      {P("EOOOOX"), SCORE_DEAD_FOUR},
+      {P("OOEOO"), SCORE_DEAD_FOUR},
+      {P("OEOOO"), SCORE_DEAD_FOUR},
+      {P("OOOEO"), SCORE_DEAD_FOUR},
+      // 活三
+      {P("EOOOE"), Heuristics::SCORE_LIVE_THREE},
+      {P("EOOEOE"), Heuristics::SCORE_LIVE_THREE},
+      {P("EOEOOE"), Heuristics::SCORE_LIVE_THREE},
+      // 眠三
+      {P("XOOOE"), SCORE_DEAD_THREE},
+      {P("EOOOX"), SCORE_DEAD_THREE},
+      {P("XOEOOE"), SCORE_DEAD_THREE},
+      {P("EOEOOX"), SCORE_DEAD_THREE},
+      {P("XOOEOE"), SCORE_DEAD_THREE},
+      {P("EOOEOX"), SCORE_DEAD_THREE},
+      {P("XOOOEX"), SCORE_DEAD_THREE},
+      {P("OOEEO"), SCORE_DEAD_THREE},
+      {P("OEEOO"), SCORE_DEAD_THREE},
+      {P("OEOEO"), SCORE_DEAD_THREE},
+      // 活二
+      {P("EOOE"), SCORE_LIVE_TWO},
+      {P("EOEOE"), SCORE_LIVE_TWO},
+      {P("EEOOE"), SCORE_LIVE_TWO},
+      {P("EOOEE"), SCORE_LIVE_TWO},
+      {P("EOEEOE"), SCORE_LIVE_TWO},
+      // 眠二
+      {P("XOOE"), SCORE_DEAD_TWO},
+      {P("EOOX"), SCORE_DEAD_TWO},
+      {P("XOEOE"), SCORE_DEAD_TWO},
+      {P("EOEOX"), SCORE_DEAD_TWO},
+      {P("XOEEOE"), SCORE_DEAD_TWO},
+      {P("EOEEOX"), SCORE_DEAD_TWO},
+      {P("OEEEO"), SCORE_DEAD_TWO},
+      // 眠一
+      {P("XOE"), SCORE_DEAD_ONE}};
+  return internalPatterns;
+}
 
-    // 活三
-    {"EOOOE", Heuristics::SCORE_LIVE_THREE},  // E OO E (中间空) -> _ O O _ O _
-    {"EOOEOE", Heuristics::SCORE_LIVE_THREE}, // E OO EO E
-    {"EOEOOE", Heuristics::SCORE_LIVE_THREE}, // E O EO O E
+/**
+ * @brief 核心辅助函数：计算单条线对单个玩家的分数
+ * @param line 棋盘线
+ * @param perspectivePlayer 我们要计算分数的玩家
+ * @return 这条线的分数
+ */
+double calculateScoreForLine(const std::vector<Player> &line,
+                             Player perspectivePlayer) {
+  if (line.empty())
+    return 0.0;
 
-    // 眠三
-    {"XOOOE", SCORE_DEAD_THREE},
-    {"EOOOX", SCORE_DEAD_THREE},
-    {"XOEOOE", SCORE_DEAD_THREE},
-    {"EOEOOX", SCORE_DEAD_THREE},
-    {"XOOEOE", SCORE_DEAD_THREE},
-    {"EOOEOX", SCORE_DEAD_THREE},
-    {"XOOOEX", SCORE_DEAD_THREE}, // 两边被堵的活三 (技术上也算眠三)
-    {"OOEEO", SCORE_DEAD_THREE},  // O O _ _ O
-    {"OEEOO", SCORE_DEAD_THREE},  // O _ _ O O
-    {"OEOEO", SCORE_DEAD_THREE},  // O _ O _ O
+  int n = line.size();
+  // 1. 创建映射后的 line 和 'used' 数组 (在栈上，非常快)
+  int mappedLine[BOARD_SIZE];
+  bool used[BOARD_SIZE] = {false};
+  double totalScore = 0.0;
 
-    // 活二
-    {"EOOE", SCORE_LIVE_TWO},   // E OO E
-    {"EOEOE", SCORE_LIVE_TWO},  // E O _ O E
-    {"EEOOE", SCORE_LIVE_TWO},  // EE OO E
-    {"EOOEE", SCORE_LIVE_TWO},  // E OO EE
-    {"EOEEOE", SCORE_LIVE_TWO}, // E O _ _ O E
+  Player opponentPlayer = (perspectivePlayer == Player::PLAYER_BLACK)
+                              ? Player::PLAYER_WHITE
+                              : Player::PLAYER_BLACK;
 
-    // 眠二
-    {"XOOE", SCORE_DEAD_TWO},
-    {"EOOX", SCORE_DEAD_TWO},
-    {"XOEOE", SCORE_DEAD_TWO},
-    {"EOEOX", SCORE_DEAD_TWO},
-    {"XOEEOE", SCORE_DEAD_TWO},
-    {"EOEEOX", SCORE_DEAD_TWO},
-    {"OEEEO", SCORE_DEAD_TWO}, // O _ _ _ O
+  // 2. 将 Player 映射到 0, 1, 2
+  for (int i = 0; i < n; ++i) {
+    if (line[i] == perspectivePlayer)
+      mappedLine[i] = OWN;
+    else if (line[i] == opponentPlayer)
+      mappedLine[i] = OPP;
+    else
+      mappedLine[i] = EMPTY;
+  }
 
-    // 活一 (意义不大，但可以有)
-    {"EEEEE", 0.0}, // 避免空行
-    // { "EOE", SCORE_LIVE_ONE },
+  static const auto &internalPatterns = getInternalPatterns();
 
-    // 眠一
-    {"XOE", SCORE_DEAD_ONE}
-    // { "EOX", SCORE_DEAD_ONE }
-};
+  // 3. 按优先级（分数）从高到低遍历所有模式
+  for (const auto &pat : internalPatterns) {
+    int patLen = pat.pattern.size();
+    if (patLen > n)
+      continue;
+
+    // 4. 在 line 上滑动模式窗口
+    for (int i = 0; i <= n - patLen; ++i) {
+      bool match = true;
+
+      // 5. 检查是否匹配
+      for (int k = 0; k < patLen; ++k) {
+        if (mappedLine[i + k] != pat.pattern[k]) {
+          match = false;
+          break;
+        }
+        // 关键：检查 'O' (OWN) 棋子是否已被更高优先级的模式用过
+        if (mappedLine[i + k] == OWN && used[i + k]) {
+          match = false;
+          break;
+        }
+      }
+
+      if (match) {
+        totalScore += pat.score;
+        // 6. 消耗棋子：将所有 'O' (OWN) 标记为已使用
+        for (int k = 0; k < patLen; ++k) {
+          if (pat.pattern[k] == OWN) {
+            used[i + k] = true;
+          }
+        }
+      }
+    }
+  }
+  return totalScore;
+}
+} // namespace
+
 // --- 公共接口的实现 ---
 
 /**
@@ -83,72 +166,17 @@ const std::vector<Pattern> allPatterns = {
  * @param perspectivePlayer 我们的 AI 玩家
  * @return 这条线的分数 (我方分数 - 对方分数)
  */
-double Heuristics::evaluateLine(const std::vector<Player> &line, Player perspectivePlayer) {
+double Heuristics::evaluateLine(const std::vector<Player> &line,
+                                Player perspectivePlayer) {
+  double myScore = calculateScoreForLine(line, perspectivePlayer);
+
+  // 2. 计算对方分数
   Player opponentPlayer = (perspectivePlayer == Player::PLAYER_BLACK)
                               ? Player::PLAYER_WHITE
                               : Player::PLAYER_BLACK;
+  double oppScore = calculateScoreForLine(line, opponentPlayer);
 
-  double myScore = 0.0;
-  double oppScore = 0.0;
-
-  std::string line_str;
-  line_str.reserve(line.size());
-  for (Player p : line) {
-    if (p == Player::PLAYER_BLACK)
-      line_str += 'B';
-    else if (p == Player::PLAYER_WHITE)
-      line_str += 'W';
-    else
-      line_str += 'E';
-  }
-  {
-    std::string my_line_str = line_str;
-    // O = 我方, X = 对方
-    std::replace(my_line_str.begin(), my_line_str.end(),
-                 (perspectivePlayer == Player::PLAYER_BLACK ? 'B' : 'W'), 'O');
-    std::replace(my_line_str.begin(), my_line_str.end(),
-                 (opponentPlayer == Player::PLAYER_BLACK ? 'B' : 'W'), 'X');
-
-    // 遍历所有模式
-    for (const auto &pat : allPatterns) {
-      size_t pos = my_line_str.find(pat.pattern);
-      while (pos != std::string::npos) {
-        myScore += pat.score;
-        // 消耗掉这个模式，避免重复计数 (例如 OOOOO 包含 OO)
-        for (size_t i = 0; i < pat.pattern.length(); ++i) {
-          if (pos + i < my_line_str.length()) {
-            my_line_str[pos + i] = 'Z'; // 'Z' = 已消耗
-          }
-        }
-        pos = my_line_str.find(pat.pattern);
-      }
-    }
-  }
-
-  {
-    std::string opp_line_str = line_str;
-    // O = 对方, X = 我方
-    std::replace(opp_line_str.begin(), opp_line_str.end(),
-                 (opponentPlayer == Player::PLAYER_BLACK ? 'B' : 'W'), 'O');
-    std::replace(opp_line_str.begin(), opp_line_str.end(),
-                 (perspectivePlayer == Player::PLAYER_BLACK ? 'B' : 'W'), 'X');
-
-    // 遍历所有模式
-    for (const auto &pat : allPatterns) {
-      size_t pos = opp_line_str.find(pat.pattern);
-      while (pos != std::string::npos) {
-        oppScore += pat.score;
-        // 消耗
-        for (size_t i = 0; i < pat.pattern.length(); ++i) {
-          if (pos + i < opp_line_str.length()) {
-            opp_line_str[pos + i] = 'Z';
-          }
-        }
-        pos = opp_line_str.find(pat.pattern, pos);
-      }
-    }
-  }
-
+  // 3. 返回净分
   return myScore - oppScore;
 }
 
@@ -182,7 +210,8 @@ double Heuristics::evaluateBoard(const Bitboard &board,
         continue;
       line.push_back(board.getPlayer(x, y));
     }
-    totalScore += evaluateLine(line, perspectivePlayer);
+    if (line.size() >= WIN_CONDITION) // 优化：太短的线不评估
+      totalScore += evaluateLine(line, perspectivePlayer);
   }
   // 主对角线以下部分 (不含主对角线)
   for (int k = 1; k < BOARD_SIZE; ++k) {
