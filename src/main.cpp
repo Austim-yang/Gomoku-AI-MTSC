@@ -12,7 +12,7 @@ int ScaleToDPII(int value) { return int(GetWindowScaleDPI().x * value); }
 int main(int, char **) {
   SetConfigFlags(FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
   InitWindow(1280, 900, "GOMOKU MCTS AI");
-  SetTargetFPS(144);
+  SetTargetFPS(24);
   rlImGuiSetup(true);
   Zobrist::initialize();
 

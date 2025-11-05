@@ -9,6 +9,13 @@
 constexpr int VIRTUAL_LOSS_VISITS = 3;
 constexpr double VIRTUAL_LOSS_WINS = 3.0;
 constexpr int MCTS_MAX_BRANCHING_FACTOR = 20;
+
+NodePoolDeleter::NodePoolDeleter(MCTS_AI *owner) : ai_owner(owner) {}
+void NodePoolDeleter::operator()(MCTSNode *node) const {
+  if (ai_owner) {
+    ai_owner->releaseNode(node);
+  }
+}
 // --- MCTSNode 实现 ---
 
 bool MCTSNode::isFullyExpanded() const {
@@ -17,12 +24,25 @@ bool MCTSNode::isFullyExpanded() const {
 }
 
 // 构造函数
-MCTSNode::MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
-                   MCTSNode *p, std::pair<int, int> m)
-    : boardState(board), playerToMove(player), parent(p), move(m), visits(0),
-      score(0.0) {
+MCTSNode::MCTSNode()
+    : playerToMove(Player::EMPTY), parent(nullptr), move({-1, -1}), visits(0),
+      score(0.0), terminal(false), ai_owner(nullptr), thread_id(0) {}
 
-  // 检查是否是终止节点
+void MCTSNode::reset(const Bitboard &board, Player player, ConcurrentTT &tt,
+                     MCTSNode *p, std::pair<int, int> m, MCTS_AI *owner,
+                     int id) {
+  boardState = board;
+  playerToMove = player;
+  parent = p;
+  move = m;
+  visits.store(0, std::memory_order_relaxed);
+  score.store(0.0, std::memory_order_relaxed);
+  ai_owner = owner;
+  thread_id = id;
+
+  children.clear();
+  untriedMoveIndices.clear();
+
   if (move.first != -1) {
     Player lastPlayer = (player == Player::PLAYER_BLACK) ? Player::PLAYER_WHITE
                                                          : Player::PLAYER_BLACK;
@@ -44,6 +64,8 @@ MCTSNode::MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
       std::random_device rd;
       std::mt19937 g(rd());
       std::shuffle(untriedMoveIndices.begin(), untriedMoveIndices.end(), g);
+
+      // 从 TT 加载分数
       TTEntry *entry = tt.find(boardState.getHash());
       if (entry) {
         visits.store(entry->visits.load(std::memory_order_relaxed),
@@ -94,7 +116,7 @@ MCTSNode *MCTSNode::selectChild() {
 }
 
 // 2. 扩展 (Expansion)
-MCTSNode *MCTSNode::expand(ConcurrentTT &tt) {
+MCTSNode *MCTSNode::expand(ConcurrentTT &tt, int thread_id) {
   std::pair<int, int> nextMove;
   int moveIndex = -1;
   {
@@ -114,19 +136,19 @@ MCTSNode *MCTSNode::expand(ConcurrentTT &tt) {
                           ? Player::PLAYER_WHITE
                           : Player::PLAYER_BLACK;
 
-  auto newNode =
-      std::make_unique<MCTSNode>(nextBoard, nextPlayer, tt, this, nextMove);
-  MCTSNode *newNodePtr = newNode.get();
+  MCTSNode *newNodePtr = ai_owner->acquireNode(thread_id);
+  newNodePtr->reset(nextBoard, nextPlayer, tt, this, nextMove, ai_owner,
+                    thread_id);
 
   {
     std::unique_lock<std::shared_mutex> lock(childrenMtx);
-    children.push_back(std::move(newNode));
+    children.push_back(PooledNodePtr(newNodePtr, NodePoolDeleter(ai_owner)));
   }
 
-  return children.back().get();
+  return newNodePtr;
 }
 
-void MCTSNode::expandAllChildren(ConcurrentTT &tt) {
+void MCTSNode::expandAllChildren(ConcurrentTT &tt, int thread_id) {
   std::lock_guard<std::mutex> expandLock(expandMtx);
   std::unique_lock<std::shared_mutex> childrenLock(childrenMtx);
 
@@ -145,10 +167,11 @@ void MCTSNode::expandAllChildren(ConcurrentTT &tt) {
                             ? Player::PLAYER_WHITE
                             : Player::PLAYER_BLACK;
 
-    auto newNode =
-        std::make_unique<MCTSNode>(nextBoard, nextPlayer, tt, this, nextMove);
+    MCTSNode *newNodePtr = ai_owner->acquireNode(thread_id);
+    newNodePtr->reset(nextBoard, nextPlayer, tt, this, nextMove, ai_owner,
+                      thread_id);
 
-    children.push_back(std::move(newNode));
+    children.push_back(PooledNodePtr(newNodePtr, NodePoolDeleter(ai_owner)));
   }
   untriedMoveIndices.clear();
 }
@@ -213,11 +236,11 @@ MCTSNode *MCTSNode::findChildByMove(std::pair<int, int> move) {
   return nullptr;
 }
 
-std::unique_ptr<MCTSNode> MCTSNode::detachChild(MCTSNode *childToDetach) {
+PooledNodePtr MCTSNode::detachChild(MCTSNode *childToDetach) {
   std::unique_lock<std::shared_mutex> lock(childrenMtx); // 写锁
   for (auto it = children.begin(); it != children.end(); ++it) {
     if (it->get() == childToDetach) {
-      std::unique_ptr<MCTSNode> detachedNode = std::move(*it);
+      PooledNodePtr detachedNode = std::move(*it);
       children.erase(it);
       return detachedNode;
     }
@@ -226,13 +249,48 @@ std::unique_ptr<MCTSNode> MCTSNode::detachChild(MCTSNode *childToDetach) {
 }
 
 // --- MCTS_AI 实现 ---
-
-MCTS_AI::MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit,
-                 std::shared_ptr<ConcurrentTT> sharedTT)
-    : numThreads(numThreads), timeLimit(timeLimit), uctK(1.414),
-      m_aiLastMove({-1, -1}), tt(sharedTT) {
+MCTS_AI::MCTS_AI(std::chrono::milliseconds timeLimit,
+                 std::shared_ptr<ConcurrentTT> sharedTT, int maxThreads)
+    : numThreads(maxThreads), maxThreads(maxThreads), timeLimit(timeLimit),
+      uctK(1.414), m_aiLastMove({-1, -1}), tt(sharedTT) {
   if (this->numThreads <= 0)
     this->numThreads = 1;
+  m_thread_pools.reserve(maxThreads);
+  for (int i = 0; i < maxThreads; ++i) {
+    m_thread_pools.push_back(std::make_unique<NodePool>());
+  }
+}
+
+MCTS_AI::~MCTS_AI() {
+  m_currentRoot.reset();
+  std::lock_guard<std::mutex> lock(m_all_nodes_mtx);
+  for (auto *node : m_all_allocated_nodes) {
+    delete node;
+  }
+  m_all_allocated_nodes.clear();
+}
+
+MCTSNode *MCTS_AI::acquireNode(int thread_id) {
+  std::lock_guard<std::mutex> lock(m_thread_pools[thread_id]->mtx);
+  auto &pool = m_thread_pools[thread_id]->pool;
+  if (!pool.empty()) {
+    MCTSNode *node = pool.back();
+    pool.pop_back();
+    return node;
+  }
+  MCTSNode *newNode = new MCTSNode();
+  std::lock_guard<std::mutex> all_nodes_lock(m_all_nodes_mtx);
+  m_all_allocated_nodes.push_back(newNode);
+  return newNode;
+}
+
+void MCTS_AI::releaseNode(MCTSNode *node) {
+  if (!node)
+    return;
+  node->children.clear();
+  int origin_thread_id = node->thread_id;
+  std::lock_guard<std::mutex> lock(m_thread_pools[origin_thread_id]->mtx);
+  m_thread_pools[origin_thread_id]->pool.push_back(node);
 }
 
 void MCTS_AI::clearTT() {
@@ -261,8 +319,7 @@ MCTS_AI::findBestMove(const Bitboard &currentBoard, Player aiPlayer,
           aiMoveNode->findChildByMove(opponentLastMove);
 
       if (opponentMoveNode) {
-        std::unique_ptr<MCTSNode> newRoot =
-            aiMoveNode->detachChild(opponentMoveNode);
+        PooledNodePtr newRoot = aiMoveNode->detachChild(opponentMoveNode);
         m_currentRoot = std::move(newRoot);
         m_currentRoot->parent = nullptr;
         std::cout << "Tree reused. Root visits: " << m_currentRoot->visits
@@ -279,18 +336,20 @@ MCTS_AI::findBestMove(const Bitboard &currentBoard, Player aiPlayer,
   }
   if (!m_currentRoot) {
     std::cout << "Creating new tree root." << std::endl;
-    m_currentRoot = std::make_unique<MCTSNode>(currentBoard, aiPlayer, *tt,
-                                               nullptr, std::make_pair(-1, -1));
+    int root_thread_id = 0;
+    MCTSNode *rootNode = acquireNode(root_thread_id);
+    rootNode->reset(currentBoard, aiPlayer, *tt, nullptr, {-1, -1}, this,
+                    root_thread_id);
+    m_currentRoot = PooledNodePtr(rootNode, NodePoolDeleter(this));
   }
 
-  // m_currentRoot->expandAllChildren(*tt);
   std::vector<std::thread> threads;
   std::atomic<bool> stop(false);
 
   // 启动 N-1 个后台线程 (主线程也算一个)
   for (int i = 0; i < numThreads - 1; ++i) {
     threads.emplace_back(&MCTS_AI::searchThread, this, m_currentRoot.get(),
-                         aiPlayer, std::ref(stop));
+                         aiPlayer, std::ref(stop), i + 1);
   }
 
   std::thread timerThread([&]() {
@@ -298,7 +357,7 @@ MCTS_AI::findBestMove(const Bitboard &currentBoard, Player aiPlayer,
     stop = true; // 发送停止信号
   });
 
-  searchThread(m_currentRoot.get(), aiPlayer, stop);
+  searchThread(m_currentRoot.get(), aiPlayer, stop, 0);
 
   // 等待计时器线程和所有工作线程结束
   timerThread.join();
@@ -335,7 +394,7 @@ MCTS_AI::findBestMove(const Bitboard &currentBoard, Player aiPlayer,
 
 // 单个线程的执行体
 void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
-                           std::atomic<bool> &stop) {
+                           std::atomic<bool> &stop, int thread_id) {
   while (!stop) {
     std::vector<MCTSNode *> path;
     MCTSNode *node = root;
@@ -350,7 +409,7 @@ void MCTS_AI::searchThread(MCTSNode *root, Player aiPlayer,
       }
 
       if (!node->isFullyExpanded()) {
-        node = node->expand(*tt);
+        node = node->expand(*tt, thread_id);
         node->applyVirtualLoss();
         path.push_back(node);
         break;

@@ -1,16 +1,16 @@
 #include "GameManager.h"
 #include <iostream>
+#include <thread>
 
 GameManager::GameManager() {
   m_sharedTT = std::make_shared<ConcurrentTT>(65536);
+  int max_threads = std::max(1, (int)std::thread::hardware_concurrency());
   ai_black = std::make_unique<MCTS_AI>(
-      settings.aiThreadCount, std::chrono::milliseconds(settings.aiTimeLimitMs),
-      m_sharedTT // 注入共享 TT
-  );
+      std::chrono::milliseconds(settings.aiTimeLimitMs), m_sharedTT,
+      max_threads);
   ai_white = std::make_unique<MCTS_AI>(
-      settings.aiThreadCount, std::chrono::milliseconds(settings.aiTimeLimitMs),
-      m_sharedTT // 注入共享 TT
-  );
+      std::chrono::milliseconds(settings.aiTimeLimitMs), m_sharedTT,
+      max_threads);
   newGame();
 }
 

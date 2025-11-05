@@ -11,7 +11,16 @@
 #include <vector>
 
 class MCTS_AI;
+class MCTSNode;
 
+struct NodePoolDeleter {
+  MCTS_AI *ai_owner;
+
+  NodePoolDeleter(MCTS_AI *owner = nullptr);
+  void operator()(MCTSNode *node) const;
+};
+
+using PooledNodePtr = std::unique_ptr<MCTSNode, NodePoolDeleter>;
 struct TTEntry {
   std::atomic<int> visits{0};
   std::atomic<double> score{0.0};
@@ -60,8 +69,10 @@ private:
 
 class MCTSNode {
 public:
-  MCTSNode(const Bitboard &board, Player player, ConcurrentTT &tt,
-           MCTSNode *parent = nullptr, std::pair<int, int> move = {-1, -1});
+  MCTSNode();
+  void reset(const Bitboard &board, Player player, ConcurrentTT &tt,
+             MCTSNode *parent, std::pair<int, int> move, MCTS_AI *ai_owner,
+             int thread_id);
 
   bool isFullyExpanded() const;
   bool isTerminal() const;
@@ -70,8 +81,8 @@ public:
   MCTSNode *selectChild();
 
   // 扩展一个新的子节点
-  MCTSNode *expand(ConcurrentTT &tt);
-  void expandAllChildren(ConcurrentTT &tt);
+  MCTSNode *expand(ConcurrentTT &tt, int thread_id);
+  void expandAllChildren(ConcurrentTT &tt, int thread_id);
   // 模拟 (Rollout) - 快速下棋直到游戏结束
   double simulate();
 
@@ -79,8 +90,9 @@ public:
   void revertVirtualLoss(double realResult);
 
   MCTSNode *findChildByMove(std::pair<int, int> move);
-  std::unique_ptr<MCTSNode> detachChild(MCTSNode *childToDetach);
+  PooledNodePtr detachChild(MCTSNode *childToDetach);
   friend class MCTS_AI;
+  friend struct NodePoolDeleter;
 
 private:
   Bitboard boardState;      // 当前节点代表的棋盘状态
@@ -88,7 +100,7 @@ private:
   std::pair<int, int> move; // 导致这个状态的移动
 
   MCTSNode *parent;
-  std::vector<std::unique_ptr<MCTSNode>> children;
+  std::vector<PooledNodePtr> children;
   mutable std::mutex expandMtx;
   mutable std::shared_mutex childrenMtx;
 
@@ -97,13 +109,15 @@ private:
   std::atomic<double> score;
 
   bool terminal;
+  MCTS_AI *ai_owner;
+  int thread_id;
 };
 
 class MCTS_AI {
 public:
-  MCTS_AI(int numThreads, std::chrono::milliseconds timeLimit,
-          std::shared_ptr<ConcurrentTT> sharedTT);
-
+  MCTS_AI(std::chrono::milliseconds timeLimit,
+          std::shared_ptr<ConcurrentTT> sharedTT, int maxThreads);
+  ~MCTS_AI();
   // AI 入口: 寻找最佳落子
   std::pair<int, int> findBestMove(const Bitboard &currentBoard,
                                    Player aiPlayer,
@@ -112,21 +126,31 @@ public:
   void setTimeLimit(std::chrono::milliseconds time) { timeLimit = time; }
 
   void setNumThreads(int num) {
-    numThreads = std::max(1, num);
+    numThreads = std::max(1, std::min(num, maxThreads));
   }
 
   void clearTT();
   void resetTree();
+  MCTSNode *acquireNode(int thread_id);
+  void releaseNode(MCTSNode *node);
 
 private:
-  void searchThread(MCTSNode *root, Player aiPlayer, std::atomic<bool> &stop);
+  void searchThread(MCTSNode *root, Player aiPlayer, std::atomic<bool> &stop,
+                    int thread_id);
 
   int numThreads;
+  int maxThreads;
   std::chrono::milliseconds timeLimit;
   double uctK; // UCT 的探索常数
 
   std::shared_ptr<ConcurrentTT> tt;
-
-  std::unique_ptr<MCTSNode> m_currentRoot;
+  struct NodePool {
+    std::vector<MCTSNode *> pool;
+    std::mutex mtx;
+  };
+  std::vector<std::unique_ptr<NodePool>> m_thread_pools;
+  std::vector<MCTSNode *> m_all_allocated_nodes;
+  std::mutex m_all_nodes_mtx;
+  PooledNodePtr m_currentRoot;
   std::pair<int, int> m_aiLastMove;
 };
