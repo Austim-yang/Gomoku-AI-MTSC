@@ -178,49 +178,79 @@ double Bitboard::getLinesScoreAt(int x, int y) const {
     return 0.0;
 
   double totalLineScore = 0.0;
-  std::vector<Player> line;
+  uint64_t black_mask, white_mask;
 
   // 1. 水平线
-  line.clear();
+  black_mask = 0;
+  white_mask = 0;
   for (int i = 0; i < BOARD_SIZE; ++i) {
-    line.push_back(getPlayer(i, y));
+    if (boards[1][getIndex(i, y)]) {
+      black_mask |= (1ULL << i);
+    } else if (boards[2][getIndex(i, y)]) {
+      white_mask |= (1ULL << i);
+    }
   }
-  totalLineScore += Heuristics::evaluateLine(line, Player::PLAYER_BLACK);
+  totalLineScore +=
+      Heuristics::evaluateLine(black_mask, white_mask, BOARD_SIZE);
 
   // 2. 垂直线
-  line.clear();
+  black_mask = 0;
+  white_mask = 0;
   for (int i = 0; i < BOARD_SIZE; ++i) {
-    line.push_back(getPlayer(x, i));
+    if (boards[1][getIndex(x, i)]) {
+      black_mask |= (1ULL << i);
+    } else if (boards[2][getIndex(x, i)]) {
+      white_mask |= (1ULL << i);
+    }
   }
-  totalLineScore += Heuristics::evaluateLine(line, Player::PLAYER_BLACK);
+  totalLineScore +=
+      Heuristics::evaluateLine(black_mask, white_mask, BOARD_SIZE);
 
   // 3. 对角线 (左上 -> 右下)
-  line.clear();
+  black_mask = 0;
+  white_mask = 0;
   int diagX = x, diagY = y;
-  while (diagX > 0 && diagY > 0) { // 找到线的起点
+  while (diagX > 0 && diagY > 0) {
     diagX--;
     diagY--;
   }
+  int line_len = 0;
   while (diagX < BOARD_SIZE && diagY < BOARD_SIZE) {
-    line.push_back(getPlayer(diagX, diagY));
+    if (boards[1][getIndex(diagX, diagY)]) {
+      black_mask |= (1ULL << line_len);
+    } else if (boards[2][getIndex(diagX, diagY)]) {
+      white_mask |= (1ULL << line_len);
+    }
     diagX++;
     diagY++;
+    line_len++;
   }
-  totalLineScore += Heuristics::evaluateLine(line, Player::PLAYER_BLACK);
+  if (line_len >= WIN_CONDITION)
+    totalLineScore +=
+        Heuristics::evaluateLine(black_mask, white_mask, line_len);
 
   // 4. 反对角线 (右上 -> 左下)
-  line.clear();
+  black_mask = 0;
+  white_mask = 0;
   diagX = x, diagY = y;
-  while (diagX < BOARD_SIZE - 1 && diagY > 0) { // 找到线的起点
+  while (diagX < BOARD_SIZE - 1 && diagY > 0) {
     diagX++;
     diagY--;
   }
+  line_len = 0;
   while (diagX >= 0 && diagY < BOARD_SIZE) {
-    line.push_back(getPlayer(diagX, diagY));
+    if (boards[1][getIndex(diagX, diagY)]) {
+      black_mask |= (1ULL << line_len);
+    } else if (boards[2][getIndex(diagX, diagY)]) {
+      white_mask |= (1ULL << line_len);
+    }
     diagX--;
     diagY++;
+    line_len++;
   }
-  totalLineScore += Heuristics::evaluateLine(line, Player::PLAYER_BLACK);
+  if (line_len >= WIN_CONDITION)
+    totalLineScore +=
+        Heuristics::evaluateLine(black_mask, white_mask, line_len);
 
   return totalLineScore;
 }

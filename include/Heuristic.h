@@ -9,7 +9,8 @@ extern const double SCORE_FIVE;
 extern const double SCORE_LIVE_FOUR;
 extern const double SCORE_LIVE_THREE;
 
-double evaluateLine(const std::vector<Player> &line, Player perspectivePlayer);
+double evaluateLine(uint64_t player_line, uint64_t opponent_line,
+                    int line_length);
 /**
  * @brief 评估整个棋盘
  * @param board 要评估的棋盘
