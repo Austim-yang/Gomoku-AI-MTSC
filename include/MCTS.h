@@ -107,6 +107,7 @@ private:
   std::vector<int> untriedMoveIndices;
   std::atomic<int> visits;
   std::atomic<double> score;
+  std::atomic<double> exploitationScore;
 
   bool terminal;
   MCTS_AI *ai_owner;

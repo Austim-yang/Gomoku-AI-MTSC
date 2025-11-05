@@ -37,6 +37,7 @@ void MCTSNode::reset(const Bitboard &board, Player player, ConcurrentTT &tt,
   move = m;
   visits.store(0, std::memory_order_relaxed);
   score.store(0.0, std::memory_order_relaxed);
+  exploitationScore.store(0.0, std::memory_order_relaxed);
   ai_owner = owner;
   thread_id = id;
 
@@ -68,10 +69,16 @@ void MCTSNode::reset(const Bitboard &board, Player player, ConcurrentTT &tt,
       // 从 TT 加载分数
       TTEntry *entry = tt.find(boardState.getHash());
       if (entry) {
+        int v = entry->visits.load(std::memory_order_relaxed);
+        double s = entry->score.load(std::memory_order_relaxed);
         visits.store(entry->visits.load(std::memory_order_relaxed),
                      std::memory_order_relaxed);
         score.store(entry->score.load(std::memory_order_relaxed),
                     std::memory_order_relaxed);
+        if (v > 0) {
+          exploitationScore.store(1.0 - (s / v),
+                                  std::memory_order_relaxed); // <--- 初始化
+        }
       }
     }
   }
@@ -84,28 +91,21 @@ MCTSNode *MCTSNode::selectChild() {
   std::shared_lock<std::shared_mutex> lock(childrenMtx);
   MCTSNode *bestChild = nullptr;
   double bestScore = -1e9;
-
-  for (auto &child : children) { // <--- 无锁迭代
-
-    double uCVT = 0.0;
-    double explorationTerm = 0.0;
+  double logParentVisits = std::log(
+      static_cast<double>(this->visits.load(std::memory_order_relaxed)));
+  for (auto &child : children) {
 
     int childVisits = child->visits.load(std::memory_order_relaxed);
     double childScore = child->score.load(std::memory_order_relaxed);
 
     if (childVisits == 0) {
       return child.get();
-    } else {
-      uCVT = (childScore / childVisits);
-
-      explorationTerm =
-          1.414 * std::sqrt(std::log(static_cast<double>(
-                                this->visits.load(std::memory_order_relaxed))) /
-                            childVisits);
     }
+    double exploitation =
+        child->exploitationScore.load(std::memory_order_relaxed);
+    double explorationTerm = 1.414 * std::sqrt(logParentVisits / childVisits);
 
-    // (UCT 逻辑: 1.0 - 对手胜率)
-    double uctScore = (1.0 - uCVT) + explorationTerm;
+    double uctScore = exploitation + explorationTerm;
 
     if (uctScore > bestScore) {
       bestScore = uctScore;
@@ -212,17 +212,23 @@ void MCTSNode::applyVirtualLoss() {
 }
 
 void MCTSNode::revertVirtualLoss(double realResult) {
-  visits.fetch_add(1 - VIRTUAL_LOSS_VISITS, std::memory_order_relaxed);
+  int v_before =
+      visits.fetch_add(1 - VIRTUAL_LOSS_VISITS, std::memory_order_relaxed);
+  int v_after = v_before + 1 - VIRTUAL_LOSS_VISITS;
 
   double scoreDelta = realResult - VIRTUAL_LOSS_WINS;
-
-  // 使用 compare_exchange_weak 来原子地更新 double
-  double oldScore = score.load(std::memory_order_relaxed);
-  double newScore = oldScore + scoreDelta;
-  while (!score.compare_exchange_weak(oldScore, newScore,
+  double s_before = score.load(std::memory_order_relaxed);
+  double s_after = s_before + scoreDelta;
+  while (!score.compare_exchange_weak(s_before, s_after,
                                       std::memory_order_relaxed,
                                       std::memory_order_relaxed)) {
-    newScore = oldScore + scoreDelta;
+    s_after = s_before + scoreDelta;
+  }
+  if (v_after > 0) {
+    exploitationScore.store(1.0 - (s_after / v_after),
+                            std::memory_order_relaxed);
+  } else {
+    exploitationScore.store(0.0, std::memory_order_relaxed);
   }
 }
 
